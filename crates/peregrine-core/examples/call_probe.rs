@@ -9,11 +9,12 @@
 //! cargo run -p peregrine-core --example call_probe
 //! ```
 
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![allow(clippy::print_stdout, clippy::print_stderr, clippy::similar_names)]
+// INVARIANT: examples are CLI programs; stdout/stderr are the product
+// and error surface. caller/callee are the SIP/WebRTC role names.
 // INVARIANT: example bins are CLI products; stdout/stderr are the surface.
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::Client;
 use peregrine_core::calls::{CallSignal, SignalingService};
@@ -56,6 +57,9 @@ async fn connect(name: &str) -> Arc<Client> {
     Arc::new(client)
 }
 
+// INVARIANT: example binaries may expect on runtime construction;
+// the process exits with the error message on failure.
+#[allow(clippy::expect_used)]
 async fn fresh(_hs: &str, path: &str) -> Client {
     let hs = env("PEREGRINE_HS_URL").unwrap_or_default();
     let user = env("PEREGRINE_USER").unwrap_or_default();
@@ -117,7 +121,10 @@ async fn main() {
     let offer = "v=0\r\no=- 46117317 46117317 IN IP4 127.0.0.1\r\ns=peregrine stage1\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n";
 
     println!("caller: sending invite");
-    match sig_a.send_invite(&room, call_id.clone(), offer.to_owned(), 60_000).await {
+    match sig_a
+        .send_invite(&room, call_id.clone(), offer.to_owned(), 60_000)
+        .await
+    {
         Ok(_) => println!("caller: invite sent"),
         Err(e) => {
             eprintln!("FAIL: invite: {e}");
@@ -156,13 +163,10 @@ async fn main() {
                 }
             }
             maybe = rx_a.recv() => {
-                match maybe {
-                    Some(CallSignal::Answer { room: _, call_id: c, sdp }) => {
-                        println!("caller: answer received (call_id={c}, {} bytes SDP) -> hanging up", sdp.len());
-                        answer_seen = true;
-                        let _ = sig_a.send_hangup(&room, c).await;
-                    }
-                    _ => {}
+                if let Some(CallSignal::Answer { room: _, call_id: c, sdp }) = maybe {
+                    println!("caller: answer received (call_id={c}, {} bytes SDP) -> hanging up", sdp.len());
+                    answer_seen = true;
+                    let _ = sig_a.send_hangup(&room, c).await;
                 }
             }
         }
@@ -170,7 +174,11 @@ async fn main() {
 
     println!(
         "RESULT: {} (answered={answered}, answer_seen={answer_seen}, callee_hangup={callee_hangup})",
-        if answered && answer_seen && callee_hangup { "PASS" } else { "FAIL" }
+        if answered && answer_seen && callee_hangup {
+            "PASS"
+        } else {
+            "FAIL"
+        }
     );
     let _ = call_id;
 }

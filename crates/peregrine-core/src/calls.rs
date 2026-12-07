@@ -14,15 +14,19 @@
 
 use std::sync::Arc;
 
-use matrix_sdk::ruma::events::call::candidates::Candidate;
-use matrix_sdk::ruma::events::call::{
-    answer::CallAnswerEventContent, candidates::CallCandidatesEventContent,
-    hangup::CallHangupEventContent, invite::CallInviteEventContent,
+use matrix_sdk::{
+    Client,
+    ruma::{
+        OwnedEventId, OwnedRoomId, OwnedUserId, VoipVersionId,
+        events::call::{
+            SessionDescription,
+            answer::CallAnswerEventContent,
+            candidates::{CallCandidatesEventContent, Candidate},
+            hangup::CallHangupEventContent,
+            invite::CallInviteEventContent,
+        },
+    },
 };
-use matrix_sdk::ruma::events::call::SessionDescription;
-use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, VoipVersionId};
-use matrix_sdk::Client;
-use matrix_sdk::ruma::OwnedRoomId;
 use tokio::sync::mpsc;
 
 use crate::protocol::RoomId;
@@ -83,18 +87,22 @@ pub struct SignalingService {
 impl SignalingService {
     /// Bind to a client: registers handlers that forward voip events
     /// into `signals`.
+    #[must_use]
     pub fn new(client: Client, signals: mpsc::Sender<CallSignal>) -> Arc<Self> {
         let tx = Arc::new(signals);
         client.add_event_handler({
             let tx = tx.clone();
-            move |event: matrix_sdk::ruma::events::call::invite::SyncCallInviteEvent, room: matrix_sdk::Room| {
+            move |event: matrix_sdk::ruma::events::call::invite::SyncCallInviteEvent,
+                  room: matrix_sdk::Room| {
                 let tx = tx.clone();
                 async move {
-                    let Some(ev) = event.as_original() else { return };
+                    let Some(ev) = event.as_original() else {
+                        return;
+                    };
                     let c = &ev.content;
                     let _ = tx
                         .send(CallSignal::Invite {
-                            room: room.room_id().to_owned().into(),
+                            room: room.room_id().to_owned(),
                             call_id: c.call_id.to_string(),
                             from: ev.sender.clone(),
                             sdp: c.offer.sdp.clone(),
@@ -106,14 +114,17 @@ impl SignalingService {
         });
         client.add_event_handler({
             let tx = tx.clone();
-            move |event: matrix_sdk::ruma::events::call::answer::SyncCallAnswerEvent, room: matrix_sdk::Room| {
+            move |event: matrix_sdk::ruma::events::call::answer::SyncCallAnswerEvent,
+                  room: matrix_sdk::Room| {
                 let tx = tx.clone();
                 async move {
-                    let Some(ev) = event.as_original() else { return };
+                    let Some(ev) = event.as_original() else {
+                        return;
+                    };
                     let c = &ev.content;
                     let _ = tx
                         .send(CallSignal::Answer {
-                            room: room.room_id().to_owned().into(),
+                            room: room.room_id().to_owned(),
                             call_id: c.call_id.to_string(),
                             sdp: c.answer.sdp.clone(),
                         })
@@ -123,14 +134,17 @@ impl SignalingService {
         });
         client.add_event_handler({
             let tx = tx.clone();
-            move |event: matrix_sdk::ruma::events::call::candidates::SyncCallCandidatesEvent, room: matrix_sdk::Room| {
+            move |event: matrix_sdk::ruma::events::call::candidates::SyncCallCandidatesEvent,
+                  room: matrix_sdk::Room| {
                 let tx = tx.clone();
                 async move {
-                    let Some(ev) = event.as_original() else { return };
+                    let Some(ev) = event.as_original() else {
+                        return;
+                    };
                     let c = &ev.content;
                     let _ = tx
                         .send(CallSignal::Candidates {
-                            room: room.room_id().to_owned().into(),
+                            room: room.room_id().to_owned(),
                             call_id: c.call_id.to_string(),
                             candidates: c
                                 .candidates
@@ -144,14 +158,17 @@ impl SignalingService {
         });
         client.add_event_handler({
             let tx = tx.clone();
-            move |event: matrix_sdk::ruma::events::call::hangup::SyncCallHangupEvent, room: matrix_sdk::Room| {
+            move |event: matrix_sdk::ruma::events::call::hangup::SyncCallHangupEvent,
+                  room: matrix_sdk::Room| {
                 let tx = tx.clone();
                 async move {
-                    let Some(ev) = event.as_original() else { return };
+                    let Some(ev) = event.as_original() else {
+                        return;
+                    };
                     let c = &ev.content;
                     let _ = tx
                         .send(CallSignal::Hangup {
-                            room: room.room_id().to_owned().into(),
+                            room: room.room_id().to_owned(),
                             call_id: c.call_id.to_string(),
                             reason: Some(c.reason.as_str().to_owned()),
                         })
@@ -173,6 +190,10 @@ impl SignalingService {
 
     /// Send an `m.call.invite` (SDP offer) into the room. Returns the
     /// generated event id.
+    ///
+    /// # Errors
+    ///
+    /// Errors if the room is unknown or the event send fails.
     pub async fn send_invite(
         &self,
         room: &RoomId,
@@ -190,10 +211,14 @@ impl SignalingService {
         room.send(content)
             .await
             .map_err(|e| format!("send invite: {e}"))
-            .map(|r| OwnedEventId::from(r.response.event_id))
+            .map(|r| r.response.event_id)
     }
 
     /// Send an `m.call.answer` (SDP answer) for a call we were invited to.
+    ///
+    /// # Errors
+    ///
+    /// Errors if the room is unknown or the event send fails.
     pub async fn send_answer(
         &self,
         room: &RoomId,
@@ -209,10 +234,14 @@ impl SignalingService {
         room.send(content)
             .await
             .map_err(|e| format!("send answer: {e}"))
-            .map(|r| OwnedEventId::from(r.response.event_id))
+            .map(|r| r.response.event_id)
     }
 
     /// Send ICE candidates for a call (raw SDP "a" lines, index-order).
+    ///
+    /// # Errors
+    ///
+    /// Errors if the room is unknown or the event send fails.
     pub async fn send_candidates(
         &self,
         room: &RoomId,
@@ -220,18 +249,19 @@ impl SignalingService {
         candidates: Vec<Candidate>,
     ) -> Result<OwnedEventId, String> {
         let room = self.room(room)?;
-        let content = CallCandidatesEventContent::new(
-            call_id.into(),
-            candidates,
-            VoipVersionId::V1,
-        );
+        let content =
+            CallCandidatesEventContent::new(call_id.into(), candidates, VoipVersionId::V1);
         room.send(content)
             .await
             .map_err(|e| format!("send candidates: {e}"))
-            .map(|r| OwnedEventId::from(r.response.event_id))
+            .map(|r| r.response.event_id)
     }
 
     /// Send an `m.call.hangup` (version 1; user-initiated).
+    ///
+    /// # Errors
+    ///
+    /// Errors if the room is unknown or the event send fails.
     pub async fn send_hangup(
         &self,
         room: &RoomId,
@@ -242,6 +272,6 @@ impl SignalingService {
         room.send(content)
             .await
             .map_err(|e| format!("send hangup: {e}"))
-            .map(|r| OwnedEventId::from(r.response.event_id))
+            .map(|r| r.response.event_id)
     }
 }

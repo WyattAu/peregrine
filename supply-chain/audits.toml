@@ -90,3 +90,15 @@ who = "WyattAu agent audit (GLM-5.3-Flash)"
 criteria = "safe-to-deploy"
 version = "0.12.1"
 notes = "No build.rs. 22 unsafe mentions in fixed-capacity buffer ops (the crate's purpose, invariants documented). No I/O. RustCrypto organization."
+
+[[audits.form_urlencoded]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+notes = "bounded agent audit: replaces extend_into_pair length panic with a clamp (soundness hardening); percent-encoding dep 2.3.0 -> 2.3.2."
+
+[[audits.url]]
+who = "WyattAu <wyatt_au@protonmail.com>"
+criteria = "safe-to-deploy"
+delta = "2.5.8 -> 2.5.9"
+notes = "bounded agent audit: Url::or stack-overflow fix (RUSTSEC-2026-0592 scope); WHATWG spec conformance (encode sets, blob origin restricted to http/https/file inner URLs); bulk of delta is WPT test data."
