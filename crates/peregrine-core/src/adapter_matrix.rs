@@ -87,6 +87,32 @@ struct RawIngest {
     origin_ts_ms: u64,
 }
 
+/// Ingest inbox bound (audit 2026-12-09): sized to one full window pass —
+/// `WindowCfg::default_room_list().size` (20 rooms) ×
+/// [`DEFAULT_TIMELINE_LIMIT`] (10 timeline events per room). The
+/// consumer (`drain_updates`, called by `sync_tick`/`sync_once`) drains
+/// the whole inbox every pass, so a healthy pipeline never comes close;
+/// sustained overflow means the window loop is stalled, not that the
+/// bound is too small.
+pub const INBOX_CAPACITY: usize = 200;
+
+/// Push policy: DROP-OLDEST. Timeline ingest is a sampler — when the
+/// handler outruns the drain, keeping the newest messages preserves
+/// what a live user sees (chat semantics) while the stale tail is
+/// exactly what a full drain of the old Vec would have replayed out of
+/// order. The handler tolerates the loss: updates carry monotonic
+/// `ingested_seq`s and no consumer assumes continuity across a pass.
+fn push_bounded(inbox: &mut Vec<RawIngest>, raw: RawIngest) -> usize {
+    let dropped = if inbox.len() >= INBOX_CAPACITY {
+        inbox.remove(0);
+        1
+    } else {
+        0
+    };
+    inbox.push(raw);
+    dropped
+}
+
 /// A live, authenticated matrix-sdk session implementing
 /// [`ProtocolSession`]. Cheap to clone (the SDK client is an Arc).
 pub struct MatrixSession {
@@ -222,17 +248,21 @@ impl MatrixSession {
             move |e: OriginalSyncRoomMessageEvent, room: matrix_sdk::room::Room| {
                 let inbox = Arc::clone(&handler_inbox);
                 async move {
-                    // INVARIANT: bounded-discipline note — the ingest Vec is
-                    // drained by sync_once every pass; the lock-free ring that
-                    // makes the bound structural (catalog-1 B#12) lands with
-                    // the pipeline rewrite.
+                    // INVARIANT: bounded-discipline note — the ingest inbox
+                    // is hard-bounded at [`INBOX_CAPACITY`] (one full
+                    // window pass) with drop-oldest (audit 2026-12-09);
+                    // the lock-free ring that makes the bound structural
+                    // (catalog-1 B#12) lands with the pipeline rewrite.
                     if let Ok(mut guard) = inbox.lock() {
-                        guard.push(RawIngest {
-                            room: room.room_id().to_string(),
-                            sender: e.sender.to_string(),
-                            body: e.content.body().to_owned(),
-                            origin_ts_ms: u64::from(e.origin_server_ts.get()),
-                        });
+                        push_bounded(
+                            &mut guard,
+                            RawIngest {
+                                room: room.room_id().to_string(),
+                                sender: e.sender.to_string(),
+                                body: e.content.body().to_owned(),
+                                origin_ts_ms: u64::from(e.origin_server_ts.get()),
+                            },
+                        );
                     }
                 }
             },
@@ -677,5 +707,53 @@ impl ProtocolSession for MatrixSession {
             .await
             .map_err(|e| err("send", e))?;
         Ok(TxnReceipt { txn_id })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{push_bounded, RawIngest, INBOX_CAPACITY};
+
+    /// The inbox is hard-bounded: past [`INBOX_CAPACITY`] the oldest
+    /// sample is dropped and the newest survives — the drop-oldest
+    /// policy documented at the push site (audit 2026-12-09).
+    #[test]
+    fn inbox_is_bounded_drop_oldest() {
+        let mut inbox: Vec<RawIngest> = Vec::new();
+        for i in 0..INBOX_CAPACITY {
+            assert_eq!(
+                push_bounded(
+                    &mut inbox,
+                    RawIngest {
+                        room: format!("r{i}"),
+                        sender: "s".to_string(),
+                        body: "b".to_string(),
+                        origin_ts_ms: i as u64,
+                    }
+                ),
+                0,
+                "under the cap nothing is dropped"
+            );
+        }
+        assert_eq!(inbox.len(), INBOX_CAPACITY);
+        // One more: the oldest (room r0) goes, the new one lands.
+        assert_eq!(
+            push_bounded(
+                &mut inbox,
+                RawIngest {
+                    room: "r-new".to_string(),
+                    sender: "s".to_string(),
+                    body: "b".to_string(),
+                    origin_ts_ms: INBOX_CAPACITY as u64,
+                }
+            ),
+            1,
+            "exactly one oldest sample dropped at the cap"
+        );
+        assert_eq!(inbox.len(), INBOX_CAPACITY);
+        assert_eq!(inbox.first().map(|r| r.room.as_str()), Some("r1"));
+        assert_eq!(inbox.last().map(|r| r.room.as_str()), Some("r-new"));
     }
 }
