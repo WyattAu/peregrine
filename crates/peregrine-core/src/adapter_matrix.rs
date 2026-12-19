@@ -714,7 +714,7 @@ impl ProtocolSession for MatrixSession {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{push_bounded, RawIngest, INBOX_CAPACITY};
+    use super::{INBOX_CAPACITY, RawIngest, push_bounded};
 
     /// The inbox is hard-bounded: past [`INBOX_CAPACITY`] the oldest
     /// sample is dropped and the newest survives — the drop-oldest
